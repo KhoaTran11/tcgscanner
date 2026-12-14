@@ -2,7 +2,11 @@ name: Build APK
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,3 +28,22 @@ jobs:
         with:
           name: CardPriceScanner-apk
           path: CardPriceScanner.apk
+      - name: Publish to the "latest" release (download this on your phone)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest CardPriceScanner.apk \
+            --title "Card Price Scanner (latest build)" \
+            --notes "Built from ${GITHUB_SHA::7}. On your phone: tap CardPriceScanner.apk below to download, then open it to install."
+      - name: Save APK on the apk-build branch
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          mkdir /tmp/out && cp CardPriceScanner.apk /tmp/out/
+          git checkout --orphan apk-build
+          git rm -rf --quiet .
+          cp /tmp/out/CardPriceScanner.apk .
+          git add CardPriceScanner.apk
+          git commit -m "APK from ${GITHUB_SHA::7}"
+          git push -f origin apk-build
