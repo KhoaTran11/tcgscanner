@@ -7,7 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import au.cardprice.scanner.camera.ScanRead
 import au.cardprice.scanner.camera.SetCode
+import au.cardprice.scanner.camera.toScanRead
+import au.cardprice.scanner.data.HttpException
 import au.cardprice.scanner.data.CardInfo
 import au.cardprice.scanner.data.PriceHistory
 import au.cardprice.scanner.data.PricePoint
@@ -50,6 +53,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     var detectedCode by mutableStateOf<String?>(null)
         private set
+    var detectedName by mutableStateOf<String?>(null)
+        private set
     var loading by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -82,40 +87,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Scanning ----
 
-    fun onCodeSeen(code: String) {
-        if (screen == Screen.Scan) detectedCode = code
+    /** Live camera reads (already confirmed in two frames). */
+    fun onRead(read: ScanRead) {
+        if (screen != Screen.Scan || loading) return
+        read.code?.let { detectedCode = it }
+        read.name?.let { detectedName = it }
     }
 
-    fun shutter() {
+    /**
+     * Shutter pressed. Uses what the live camera already read. Returns false when
+     * nothing has been read yet, so the screen takes a sharp still photo instead.
+     */
+    fun shutter(): Boolean {
         val code = detectedCode
-        if (code == null) {
-            error = "No set code found yet. Hold the card steady with the code inside the green box."
-        } else {
-            lookupCode(code)
+        val name = detectedName
+        // No code yet: take a sharp still photo first, it may read the code; the name is the backup.
+        if (code == null) return false
+        lookupCode(code, name)
+        return true
+    }
+
+    fun startStill() {
+        loading = true
+        error = null
+    }
+
+    /** Result of reading a still photo (from the shutter or the gallery). */
+    fun onStillRead(read: ScanRead?) {
+        loading = false
+        when {
+            read == null -> error = "Couldn't read the photo. Try again."
+            read.code != null -> { detectedCode = read.code; detectedName = read.name; lookupCode(read.code, read.name) }
+            (read.name ?: detectedName) != null -> {
+                val name = read.name ?: detectedName!!
+                detectedName = name
+                searchName(name)
+            }
+            else -> error = "Couldn't read the card. Move closer so the name or set code fills more of the frame, or turn on the flash."
         }
     }
 
     fun scanPhoto(uri: Uri) = viewModelScope.launch {
-        loading = true
-        error = null
-        try {
+        startStill()
+        val read = try {
             val image = InputImage.fromFilePath(getApplication(), uri)
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            val text = recognizer.process(image).await().text
+            val text = recognizer.process(image).await()
             recognizer.close()
-            val code = SetCode.find(text)
-            if (code == null) {
-                error = "Couldn't find a set code in that photo. Try a closer, sharper photo."
-                loading = false
-            } else {
-                detectedCode = code
-                lookupCode(code)
-            }
+            text.toScanRead()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            error = "Couldn't read that photo."
-            loading = false
+            null
         }
+        onStillRead(read)
     }
 
     fun clearError() { error = null }
@@ -127,17 +151,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val q = query.trim()
         if (q.isEmpty()) return
         if (SetCode.isSetCode(q)) {
-            lookupCode(q.uppercase())
+            lookupCode(q.uppercase(), null)
             return
         }
+        searchName(q)
+    }
+
+    /** Name search. If a scanned name finds nothing, retry with fewer words (OCR may misread the end). */
+    fun searchName(q: String) {
         viewModelScope.launch {
             loading = true
             error = null
+            var handedOff = false
             try {
-                val hits = withContext(Dispatchers.IO) { YgoApi.searchByName(q) }
-                when (hits.size) {
-                    0 -> error = "No cards match \"$q\"."
-                    1 -> openCard(hits[0].id, fromSearch = false)
+                var hits = withContext(Dispatchers.IO) { YgoApi.searchByName(q) }
+                var words = q.split(' ').filter { it.isNotBlank() }
+                while (hits.isEmpty() && words.size > 1) {
+                    words = words.dropLast(1)
+                    hits = withContext(Dispatchers.IO) { YgoApi.searchByName(words.joinToString(" ")) }
+                }
+                val exact = hits.firstOrNull { it.name.equals(q.trim(), ignoreCase = true) }
+                when {
+                    hits.isEmpty() -> error = "No cards match \"$q\". Try typing the name."
+                    exact != null || hits.size == 1 -> {
+                        handedOff = true
+                        openCard((exact ?: hits[0]).id, fromSearch = false)
+                    }
                     else -> {
                         searchResults = hits
                         screen = Screen.SearchResults
@@ -147,18 +186,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (e is CancellationException) throw e
                 error = friendly(e)
             } finally {
-                loading = false
+                if (!handedOff) loading = false
             }
         }
     }
 
-    fun lookupCode(code: String) = viewModelScope.launch {
+    fun lookupCode(code: String, nameHint: String?) = viewModelScope.launch {
         loading = true
         error = null
+        var handedOff = false
         try {
             val found = withContext(Dispatchers.IO) { YgoApi.findBySetCode(code) }
             if (found == null) {
-                error = "No card found for $code. Check the code or search by name."
+                if (nameHint != null) {
+                    handedOff = true
+                    searchName(nameHint) // e.g. a brand-new set the database doesn't have yet
+                } else {
+                    error = "No card found for $code. Check the code or search by name."
+                }
             } else {
                 val c = withContext(Dispatchers.IO) { YgoApi.cardById(found.first) }
                 showCard(c, code, found.second, fromSearch = false)
@@ -167,7 +212,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (e is CancellationException) throw e
             error = friendly(e)
         } finally {
-            loading = false
+            if (!handedOff) loading = false
         }
     }
 
@@ -244,18 +289,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Screen.SearchResults -> screen = Screen.Scan
             Screen.Scan -> Unit
         }
-        if (screen == Screen.Scan) detectedCode = null
+        if (screen == Screen.Scan) { detectedCode = null; detectedName = null }
         error = null
     }
 
     fun scanAnother() {
         screen = Screen.Scan
         detectedCode = null
+        detectedName = null
         error = null
     }
 
     private fun friendly(e: Exception): String = when (e) {
         is IOException -> "No internet connection, or the price site didn't answer. Try again."
+        is HttpException -> "The card database had a problem (error ${e.code}). Try again in a minute."
         else -> "Something went wrong: ${e.message ?: e.javaClass.simpleName}"
     }
 }

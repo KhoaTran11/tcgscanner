@@ -7,7 +7,15 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.annotation.OptIn
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -50,7 +58,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import au.cardprice.scanner.AppViewModel
+import au.cardprice.scanner.camera.ScanRead
 import au.cardprice.scanner.camera.SetCodeAnalyzer
+import au.cardprice.scanner.camera.toScanRead
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import android.content.Context
 import java.util.concurrent.Executors
 
 @Composable
@@ -67,6 +81,7 @@ fun ScanScreen(vm: AppViewModel) {
         if (uri != null) vm.scanPhoto(uri)
     }
     var torch by remember { mutableStateOf(false) }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
 
     Column(
@@ -108,7 +123,7 @@ fun ScanScreen(vm: AppViewModel) {
             Modifier.weight(1f).fillMaxWidth().clip(Sq6).background(C.Camera),
         ) {
             if (hasCamera) {
-                CameraPreview(vm, torch)
+                CameraPreview(vm, torch) { imageCapture = it }
             } else {
                 Column(
                     Modifier.align(Alignment.Center).padding(24.dp),
@@ -128,9 +143,10 @@ fun ScanScreen(vm: AppViewModel) {
             if (hasCamera) {
                 ScanGuide(Modifier.fillMaxSize())
                 Text(
-                    "Fit the card inside the frame",
-                    color = Color(0xFFC9CED8), fontSize = 14.sp,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp),
+                    "Fit the card in the frame, then tap the green button",
+                    color = Color(0xFFC9CED8), fontSize = 13.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                        .background(Color(0x99000000)).padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }
             StatusChip(vm, Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp))
@@ -151,7 +167,17 @@ fun ScanScreen(vm: AppViewModel) {
             }
             Box(
                 Modifier.size(76.dp).clip(CircleShape)
-                    .clickable(enabled = !vm.loading) { vm.shutter() }
+                    .clickable(enabled = !vm.loading) {
+                        if (!vm.shutter()) {
+                            val ic = imageCapture
+                            if (ic == null) {
+                                vm.showError("Camera isn't ready. Search by name or pick a photo instead.")
+                            } else {
+                                vm.startStill()
+                                readStill(ctx, ic) { vm.onStillRead(it) }
+                            }
+                        }
+                    }
                     .semantics { contentDescription = "Check price of scanned card" }
                     .border(4.dp, C.Accent, CircleShape).padding(10.dp)
                     .clip(CircleShape).background(C.Accent),
@@ -167,7 +193,8 @@ fun ScanScreen(vm: AppViewModel) {
 @Composable
 private fun StatusChip(vm: AppViewModel, modifier: Modifier) {
     val code = vm.detectedCode
-    val (bg, fg) = if (code != null || vm.loading) C.Accent to C.OnAccent else C.Surface to C.Text
+    val found = code != null || vm.detectedName != null || vm.loading
+    val (bg, fg) = if (found) C.Accent to C.OnAccent else C.Surface to C.Text
     Row(
         modifier.clip(Sq).background(bg).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -183,7 +210,14 @@ private fun StatusChip(vm: AppViewModel, modifier: Modifier) {
                 Text("Found", color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Text(code, color = fg, fontSize = 14.sp, fontFamily = Mono, fontWeight = FontWeight.Bold)
             }
-            else -> Text("Looking for set code…", color = fg, fontSize = 14.sp)
+            vm.detectedName != null -> {
+                Icon(Icons.Filled.Check, contentDescription = null, tint = C.OnAccent, modifier = Modifier.size(16.dp))
+                Text(
+                    vm.detectedName ?: "", color = C.OnAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+            else -> Text("Reading card…", color = fg, fontSize = 14.sp)
         }
     }
 }
@@ -200,8 +234,8 @@ fun SquareIconButton(icon: androidx.compose.ui.graphics.vector.ImageVector, labe
 @Composable
 private fun ScanGuide(modifier: Modifier) {
     Canvas(modifier) {
-        val w = 236.dp.toPx()
-        val h = 344.dp.toPx()
+        val h = minOf(344.dp.toPx(), size.height - 120.dp.toPx(), (size.width - 40.dp.toPx()) / 0.686f)
+        val w = h * 0.686f
         val left = (size.width - w) / 2
         val top = (size.height - h) / 2
         drawRoundRect(
@@ -221,17 +255,17 @@ private fun ScanGuide(modifier: Modifier) {
         drawLine(col, Offset(left + w, top + h), Offset(left + w - c, top + h), sw)
         drawLine(col, Offset(left + w, top + h), Offset(left + w, top + h - c), sw)
         // set code box (right side, just under the artwork)
-        val bw = 112.dp.toPx()
-        val bh = 24.dp.toPx()
+        val bw = w * 0.47f
+        val bh = h * 0.07f
         drawRoundRect(
-            col, Offset(left + w - 14.dp.toPx() - bw, top + 244.dp.toPx()), Size(bw, bh),
+            col, Offset(left + w * 0.94f - bw, top + h * 0.705f), Size(bw, bh),
             CornerRadius(4.dp.toPx()), style = Stroke(2.dp.toPx()),
         )
     }
 }
 
 @Composable
-private fun CameraPreview(vm: AppViewModel, torch: Boolean) {
+private fun CameraPreview(vm: AppViewModel, torch: Boolean, onCapture: (ImageCapture?) -> Unit) {
     val ctx = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val previewView = remember { PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FILL_CENTER } }
@@ -239,17 +273,30 @@ private fun CameraPreview(vm: AppViewModel, torch: Boolean) {
 
     DisposableEffect(owner) {
         val executor = Executors.newSingleThreadExecutor()
-        val analyzer = SetCodeAnalyzer { code ->
-            ContextCompat.getMainExecutor(ctx).execute { vm.onCodeSeen(code) }
+        val analyzer = SetCodeAnalyzer { read ->
+            ContextCompat.getMainExecutor(ctx).execute { vm.onRead(read) }
         }
         val future = ProcessCameraProvider.getInstance(ctx)
         future.addListener({
             try {
                 val provider = future.get()
                 val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                // The set code is tiny, so read frames at high resolution (default is only 640x480).
+                val sharp = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            android.util.Size(1920, 1440),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                        )
+                    ).build()
                 val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(sharp)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build().also { it.setAnalyzer(executor, analyzer) }
+                val capture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .build()
                 val selector = when {
                     provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
                     provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
@@ -259,7 +306,15 @@ private fun CameraPreview(vm: AppViewModel, torch: Boolean) {
                     vm.showError("No camera found. Use search or pick a photo instead.")
                 } else {
                     provider.unbindAll()
-                    camera = provider.bindToLifecycle(owner, selector, preview, analysis)
+                    camera = try {
+                        provider.bindToLifecycle(owner, selector, preview, analysis, capture)
+                            .also { onCapture(capture) }
+                    } catch (e: Exception) {
+                        // Some phones can't run 3 camera streams at once: drop the still camera.
+                        provider.unbindAll()
+                        onCapture(null)
+                        provider.bindToLifecycle(owner, selector, preview, analysis)
+                    }
                 }
             } catch (e: Exception) {
                 vm.showError("Couldn't start the camera.")
@@ -267,6 +322,7 @@ private fun CameraPreview(vm: AppViewModel, torch: Boolean) {
         }, ContextCompat.getMainExecutor(ctx))
 
         onDispose {
+            onCapture(null)
             try { future.get().unbindAll() } catch (_: Exception) {}
             analyzer.close()
             executor.shutdown()
@@ -277,4 +333,32 @@ private fun CameraPreview(vm: AppViewModel, torch: Boolean) {
         if (cam.cameraInfo.hasFlashUnit()) cam.cameraControl.enableTorch(torch)
     }
     AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+}
+
+/** Takes one full-resolution photo and reads the set code / card name from it. */
+@OptIn(ExperimentalGetImage::class)
+private fun readStill(ctx: Context, capture: ImageCapture, onResult: (ScanRead?) -> Unit) {
+    val main = ContextCompat.getMainExecutor(ctx)
+    capture.takePicture(main, object : ImageCapture.OnImageCapturedCallback() {
+        override fun onCaptureSuccess(image: ImageProxy) {
+            val media = image.image
+            if (media == null) {
+                image.close()
+                onResult(null)
+                return
+            }
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            recognizer.process(InputImage.fromMediaImage(media, image.imageInfo.rotationDegrees))
+                .addOnSuccessListener { onResult(it.toScanRead()) }
+                .addOnFailureListener { onResult(null) }
+                .addOnCompleteListener {
+                    image.close()
+                    recognizer.close()
+                }
+        }
+
+        override fun onError(exception: ImageCaptureException) {
+            onResult(null)
+        }
+    })
 }

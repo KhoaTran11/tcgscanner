@@ -9,12 +9,13 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 /**
- * Reads text from camera frames (about 3 per second) and reports a set code
- * once it has been seen in two frames in a row, so a blurry misread doesn't count.
+ * Reads text from camera frames (about 3 per second). A set code or card name only
+ * counts once it is read the same in two frames in a row, so a blurry misread doesn't count.
  */
-class SetCodeAnalyzer(private val onCode: (String) -> Unit) : ImageAnalysis.Analyzer {
+class SetCodeAnalyzer(private val onRead: (ScanRead) -> Unit) : ImageAnalysis.Analyzer {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private var lastCode: String? = null
+    private var lastName: String? = null
     private var lastRun = 0L
 
     @OptIn(ExperimentalGetImage::class)
@@ -29,9 +30,12 @@ class SetCodeAnalyzer(private val onCode: (String) -> Unit) : ImageAnalysis.Anal
         val image = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
         recognizer.process(image)
             .addOnSuccessListener { result ->
-                val code = SetCode.find(result.text)
-                if (code != null && code == lastCode) onCode(code)
-                lastCode = code
+                val read = result.toScanRead()
+                val code = read.code?.takeIf { it == lastCode }
+                val name = read.name?.takeIf { it.equals(lastName, ignoreCase = true) }
+                if (code != null || name != null) onRead(ScanRead(code, name))
+                lastCode = read.code
+                lastName = read.name
             }
             .addOnCompleteListener { proxy.close() }
     }

@@ -5,7 +5,7 @@ import org.json.JSONObject
 /**
  * YGOPRODeck free API (no key). Limit: 20 requests per second, so we keep
  * calls to a minimum and cache cards in memory.
- * With tcgplayer_data=true each card_sets entry carries TCGplayer's price for that printing.
+ * Each card_sets entry carries a USD market price for that printing (set_price).
  */
 object YgoApi {
     private const val BASE = "https://db.ygoprodeck.com/api/v7"
@@ -27,7 +27,7 @@ object YgoApi {
 
     fun cardById(id: Long): CardInfo {
         cache[id]?.let { return it }
-        val root = JSONObject(Http.get("$BASE/cardinfo.php?id=$id&tcgplayer_data=true"))
+        val root = JSONObject(Http.get("$BASE/cardinfo.php?id=$id"))
         val o = root.getJSONArray("data").getJSONObject(0)
         val name = o.optString("name")
         val image = o.optJSONArray("card_images")?.optJSONObject(0)?.optString("image_url_small")
@@ -43,19 +43,22 @@ object YgoApi {
                     setName = s.optString("set_name"),
                     setCode = s.optString("set_code"),
                     rarity = s.optString("set_rarity"),
-                    edition = s.optString("set_edition").ifBlank { null },
+                    edition = null,
                     tcgPrice = s.optString("set_price").toDoubleOrNull()?.takeIf { it > 0 },
-                    tcgUrl = s.optString("set_url").ifBlank { null },
+                    tcgUrl = tcgSearchUrl(s.optString("set_code").ifBlank { name }),
                 )
             }
         }
         if (printings.isEmpty()) {
-            printings += Printing("Any printing", "", "Lowest price", null, cardTcg, null)
+            printings += Printing("Any printing", "", "Lowest price", null, cardTcg, tcgSearchUrl(name))
         }
         val card = CardInfo(id, name, image, printings)
         cache[id] = card
         return card
     }
+
+    private fun tcgSearchUrl(q: String) =
+        "https://www.tcgplayer.com/search/yugioh/product?productLineName=yugioh&q=${Http.enc(q)}"
 
     fun searchByName(q: String): List<SearchHit> {
         val body = try {
