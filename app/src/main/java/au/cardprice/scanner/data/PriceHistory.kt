@@ -16,8 +16,8 @@ class PriceHistory(context: Context) {
     private fun key(p: Printing) = "${p.setCode}|${p.rarity}|${p.edition ?: ""}"
 
     /** Save today's TCGplayer price for this printing (one point per day). */
-    fun record(p: Printing) {
-        val price = p.tcgPrice ?: return
+    fun record(p: Printing, price: Double?) {
+        if (price == null || price <= 0) return
         val today = LocalDate.now().toEpochDay()
         val list = local(p).filter { it.epochDay != today } + PricePoint(today, price)
         val arr = JSONArray()

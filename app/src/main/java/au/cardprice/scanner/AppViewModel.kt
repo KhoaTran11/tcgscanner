@@ -16,6 +16,7 @@ import au.cardprice.scanner.data.PriceHistory
 import au.cardprice.scanner.data.PricePoint
 import au.cardprice.scanner.data.Printing
 import au.cardprice.scanner.data.SearchHit
+import au.cardprice.scanner.data.TcgPlayer
 import au.cardprice.scanner.data.TrollToad
 import au.cardprice.scanner.data.TrollToadPrice
 import au.cardprice.scanner.data.YgoApi
@@ -35,6 +36,13 @@ enum class Screen { Scan, Result, SearchResults }
 
 enum class Range(val label: String, val days: Long) {
     M1("1M", 30), M3("3M", 90), M6("6M", 180), Y1("1Y", 365)
+}
+
+sealed interface TcgState {
+    data object Loading : TcgState
+    data class Found(val match: TcgPlayer.Match) : TcgState
+    data object NotFound : TcgState
+    data object Failed : TcgState
 }
 
 sealed interface TtState {
@@ -75,6 +83,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var historyLoading by mutableStateOf(false)
         private set
     var trollToad by mutableStateOf<TtState>(TtState.Loading)
+        private set
+    var tcg by mutableStateOf<TcgState>(TcgState.Loading)
         private set
 
     var searchResults by mutableStateOf<List<SearchHit>>(emptyList())
@@ -245,8 +255,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectPrinting(index: Int) {
         val p = printings.getOrNull(index) ?: return
+        val cardName = card?.name.orEmpty()
         selected = index
-        historyStore.record(p)
 
         ttJob?.cancel()
         trollToad = TtState.Loading
@@ -261,23 +271,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         historyJob?.cancel()
+        tcg = TcgState.Loading
+        historyLoading = true
         historyJob = viewModelScope.launch {
-            historyLoading = true
-            val remote = try {
-                withContext(Dispatchers.IO) { historyStore.remote(p) }
+            // 1. Live TCGplayer market price for this exact printing.
+            val match = try {
+                withContext(Dispatchers.IO) { TcgPlayer.find(p.setCode, p.rarity, cardName) }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                emptyList()
+                tcg = TcgState.Failed
+                null
             }
+            if (tcg !is TcgState.Failed) tcg = if (match != null) TcgState.Found(match) else TcgState.NotFound
+            historyStore.record(p, match?.marketPrice ?: p.tcgPrice)
+
+            // 2. Chart: TCGplayer's own history, else yugiohprices.com if still updated, else saved on phone.
+            val tcgHistory = match?.let {
+                try {
+                    withContext(Dispatchers.IO) { TcgPlayer.history(it.productId) }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    emptyList()
+                }
+            }.orEmpty()
             val today = LocalDate.now().toEpochDay()
-            // Use yugiohprices only if it is still being updated (a point in the last 14 days).
-            val remoteFresh = remote.size >= 2 && today - remote.last().epochDay <= 14
-            if (remoteFresh) {
-                history = remote
-                historySource = "History from yugiohprices.com"
+            if (tcgHistory.size >= 2) {
+                history = tcgHistory
+                historySource = "TCGplayer market price history"
             } else {
-                history = historyStore.local(p)
-                historySource = "Saved on this phone each day you check this card"
+                val remote = try {
+                    withContext(Dispatchers.IO) { historyStore.remote(p) }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    emptyList()
+                }
+                if (remote.size >= 2 && today - remote.last().epochDay <= 14) {
+                    history = remote
+                    historySource = "History from yugiohprices.com"
+                } else {
+                    history = historyStore.local(p)
+                    historySource = "Saved on this phone each day you check this card"
+                }
             }
             historyLoading = false
         }

@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import au.cardprice.scanner.AppViewModel
 import au.cardprice.scanner.Range
+import au.cardprice.scanner.TcgState
 import au.cardprice.scanner.TtState
 import au.cardprice.scanner.data.Printing
 import coil.compose.AsyncImage
@@ -99,11 +100,40 @@ fun ResultScreen(vm: AppViewModel) {
         // Prices
         Panel {
             Text("TCGplayer market price", color = C.Muted, fontSize = 13.sp)
-            Text(
-                p.tcgPrice?.let { money(it) } ?: "No price yet",
-                color = C.Text, fontSize = if (p.tcgPrice != null) 38.sp else 24.sp,
-                fontFamily = Mono, fontWeight = FontWeight.Bold,
-            )
+            val tcg = vm.tcg
+            val market = (tcg as? TcgState.Found)?.match?.marketPrice
+            when {
+                tcg is TcgState.Loading -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.height(44.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = C.Accent, strokeWidth = 2.dp)
+                    Text("Checking TCGplayer…", color = C.Muted, fontSize = 15.sp)
+                }
+                market != null -> Text(
+                    money(market), color = C.Text, fontSize = 38.sp,
+                    fontFamily = Mono, fontWeight = FontWeight.Bold,
+                )
+                p.tcgPrice != null -> {
+                    Text(
+                        money(p.tcgPrice), color = C.Text, fontSize = 38.sp,
+                        fontFamily = Mono, fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Estimate from YGOPRODeck: TCGplayer " +
+                            (if (tcg is TcgState.Failed) "didn't answer" else "has no market price for this printing yet"),
+                        color = C.Muted, fontSize = 12.sp,
+                    )
+                }
+                else -> Text(
+                    if (tcg is TcgState.Failed) "TCGplayer didn't answer" else "No sales yet",
+                    color = C.Text, fontSize = 24.sp, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                )
+            }
+            (tcg as? TcgState.Found)?.match?.lowestPrice?.let {
+                Text("Lowest listing ${money(it)}", color = C.Muted, fontSize = 13.sp, fontFamily = Mono)
+            }
             HorizontalDivider(color = C.Border)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Troll and Toad", color = C.Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
@@ -120,7 +150,7 @@ fun ResultScreen(vm: AppViewModel) {
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Prices in USD", color = C.Muted, fontSize = 12.sp)
-                p.tcgUrl?.let { url ->
+                ((vm.tcg as? TcgState.Found)?.match?.url ?: p.tcgUrl)?.let { url ->
                     Text(
                         "View on TCGplayer", color = C.Accent, fontSize = 12.sp,
                         modifier = Modifier.clickable { uri.openUri(url) },
