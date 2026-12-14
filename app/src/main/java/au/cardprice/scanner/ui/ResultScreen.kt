@@ -1,0 +1,227 @@
+package au.cardprice.scanner.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CenterFocusWeak
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import au.cardprice.scanner.AppViewModel
+import au.cardprice.scanner.Range
+import au.cardprice.scanner.TtState
+import au.cardprice.scanner.data.Printing
+import coil.compose.AsyncImage
+import java.time.LocalDate
+
+@Composable
+fun ResultScreen(vm: AppViewModel) {
+    val card = vm.card ?: return
+    val p = vm.current ?: return
+    val uri = LocalUriHandler.current
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Header
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BorderIconButton(Icons.AutoMirrored.Filled.ArrowBack, "Back") { vm.back() }
+            Text(
+                "CARD PRICE", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                letterSpacing = 1.6.sp, modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = { vm.scanAnother() },
+                modifier = Modifier.size(44.dp).background(C.Accent, Sq),
+            ) { Icon(Icons.Filled.CenterFocusWeak, contentDescription = "Scan another card", tint = C.OnAccent) }
+        }
+
+        // Card info
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(
+                Modifier.size(width = 80.dp, height = 116.dp).clip(Sq6).background(C.Surface)
+                    .border(1.dp, C.Border, Sq6),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (card.imageUrl != null) {
+                    AsyncImage(
+                        model = card.imageUrl, contentDescription = card.name,
+                        contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text("No image", color = C.Muted, fontSize = 11.sp, textAlign = TextAlign.Center)
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(card.name, color = C.Text, fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp)
+                if (p.setCode.isNotBlank()) {
+                    Text(p.setCode, color = C.Accent, fontSize = 13.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold)
+                }
+                Text(
+                    listOfNotNull(p.setName, p.rarity, p.edition).joinToString(" · "),
+                    color = C.Muted, fontSize = 13.sp,
+                )
+            }
+        }
+
+        // Printing picker
+        if (vm.printings.size > 1) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel("PRINTING")
+                val listState = rememberLazyListState()
+                LaunchedEffect(card.id) { listState.scrollToItem(vm.selected) }
+                LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(vm.printings) { i, item ->
+                        Pill(pillLabel(item, vm.printings), i == vm.selected) { vm.selectPrinting(i) }
+                    }
+                }
+            }
+        }
+
+        // Prices
+        Panel {
+            Text("TCGplayer market price", color = C.Muted, fontSize = 13.sp)
+            Text(
+                p.tcgPrice?.let { money(it) } ?: "No price yet",
+                color = C.Text, fontSize = if (p.tcgPrice != null) 38.sp else 24.sp,
+                fontFamily = Mono, fontWeight = FontWeight.Bold,
+            )
+            HorizontalDivider(color = C.Border)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Troll and Toad", color = C.Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                when (val t = vm.trollToad) {
+                    TtState.Loading -> CircularProgressIndicator(Modifier.size(14.dp), color = C.Muted, strokeWidth = 2.dp)
+                    is TtState.Found -> Text(
+                        money(t.price.price), color = C.Text, fontSize = 14.sp, fontFamily = Mono,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { uri.openUri(t.price.url) },
+                    )
+                    TtState.NotFound -> Text("Not listed", color = C.Muted, fontSize = 14.sp)
+                    TtState.Failed -> Text("Couldn't check", color = C.Muted, fontSize = 14.sp)
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Prices in USD", color = C.Muted, fontSize = 12.sp)
+                p.tcgUrl?.let { url ->
+                    Text(
+                        "View on TCGplayer", color = C.Accent, fontSize = 12.sp,
+                        modifier = Modifier.clickable { uri.openUri(url) },
+                    )
+                }
+            }
+        }
+
+        // History chart
+        val today = LocalDate.now().toEpochDay()
+        val points = vm.history.filter { it.epochDay >= today - vm.range.days }
+        Panel {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Price history", color = C.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                if (points.size >= 2) {
+                    val change = (points.last().price - points.first().price) / points.first().price * 100
+                    Text(
+                        (if (change >= 0) "+" else "") + String.format("%.1f", change) + "% · " + vm.range.label,
+                        color = if (change >= 0) C.Accent else C.Down,
+                        fontSize = 14.sp, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().background(C.Bg, Sq).padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Range.entries.forEach { r ->
+                    val on = r == vm.range
+                    Box(
+                        Modifier.weight(1f).height(32.dp).clip(Sq)
+                            .background(if (on) C.Border else C.Bg)
+                            .clickable { vm.range = r },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            r.label, color = if (on) C.Accent else C.Muted,
+                            fontSize = 13.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                when {
+                    vm.historyLoading -> CircularProgressIndicator(Modifier.size(20.dp), color = C.Accent, strokeWidth = 2.dp)
+                    points.size >= 2 -> PriceChart(points, Modifier.fillMaxSize())
+                    else -> Text(
+                        "Not enough history yet. The app saves this card's price each day you check it.",
+                        color = C.Muted, fontSize = 13.sp, textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            if (points.size >= 2) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Low ${money(points.minOf { it.price })}", color = C.Muted, fontSize = 12.sp, fontFamily = Mono)
+                    Text("High ${money(points.maxOf { it.price })}", color = C.Muted, fontSize = 12.sp, fontFamily = Mono)
+                }
+            }
+            if (!vm.historyLoading) Text(vm.historySource, color = C.Muted, fontSize = 11.sp)
+        }
+    }
+}
+
+private fun pillLabel(p: Printing, all: List<Printing>): String {
+    val oneCode = all.all { it.setCode == all.first().setCode }
+    val base = if (oneCode) p.rarity else "${p.setCode} · ${p.rarity}"
+    val dupes = all.count { it.setCode == p.setCode && it.rarity == p.rarity } > 1
+    return if (dupes && p.edition != null) "$base · ${p.edition}" else base
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(text, color = C.Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp)
+}
+
+@Composable
+private fun Pill(text: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.height(36.dp).clip(Sq)
+            .background(if (selected) C.Accent else C.Bg)
+            .border(1.dp, if (selected) C.Accent else C.Border, Sq)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = if (selected) C.OnAccent else C.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun Panel(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(Sq).background(C.Surface).border(1.dp, C.Border, Sq).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        content = content,
+    )
+}
+
+@Composable
+fun BorderIconButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(44.dp).border(1.dp, C.Border, Sq)) {
+        Icon(icon, contentDescription = label, tint = C.Text)
+    }
+}
