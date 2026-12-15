@@ -41,7 +41,8 @@ fun ListScreen(vm: AppViewModel) {
         if (uri != null) vm.exportTo(uri)
     }
     val total = cards.sumOf { it.lineTotal(source) ?: 0.0 }
-    val missing = cards.count { it.price(source) == null }
+    val missing = cards.count { it.effective(source) == null }
+    val fallbacks = cards.count { it.price(source) == null && it.effective(source) != null }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -78,10 +79,20 @@ fun ListScreen(vm: AppViewModel) {
                 )
                 Text(money(total), color = C.Text, fontSize = 38.sp, fontFamily = Mono, fontWeight = FontWeight.Bold)
                 SourceSwitch(source) { vm.setSource(it) }
+                Text(
+                    "If ${source.label} has no price for a card, the lowest price from the other stores is used.",
+                    color = C.Muted, fontSize = 12.sp,
+                )
+                if (fallbacks > 0) {
+                    Text(
+                        "$fallbacks card" + (if (fallbacks == 1) " uses" else "s use") + " another store's price.",
+                        color = C.Down, fontSize = 12.sp,
+                    )
+                }
                 if (missing > 0) {
                     Text(
                         "$missing card" + (if (missing == 1) " has" else "s have") +
-                            " no ${source.label} price and ${if (missing == 1) "isn't" else "aren't"} counted.",
+                            " no price at any store and ${if (missing == 1) "isn't" else "aren't"} counted.",
                         color = C.Down, fontSize = 12.sp,
                     )
                 }
@@ -149,22 +160,26 @@ fun ListScreen(vm: AppViewModel) {
 
 @Composable
 private fun SourceSwitch(selected: PriceSource, onSelect: (PriceSource) -> Unit) {
-    Row(
+    Column(
         Modifier.fillMaxWidth().background(C.Bg, Sq).padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        PriceSource.entries.forEach { s ->
-            val on = s == selected
-            Box(
-                Modifier.weight(1f).height(40.dp).clip(Sq)
-                    .background(if (on) C.Accent else C.Bg)
-                    .clickable { onSelect(s) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    s.label, color = if (on) C.OnAccent else C.Muted,
-                    fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                )
+        PriceSource.entries.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                pair.forEach { s ->
+                    val on = s == selected
+                    Box(
+                        Modifier.weight(1f).height(40.dp).clip(Sq)
+                            .background(if (on) C.Accent else C.Bg)
+                            .clickable { onSelect(s) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            s.label, color = if (on) C.OnAccent else C.Muted,
+                            fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
             }
         }
     }
@@ -208,8 +223,8 @@ private fun ListRow(
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "TCG ${item.tcgPrice?.let { money(it) } ?: "—"}   T&T ${item.ttPrice?.let { money(it) } ?: "—"}",
-                    color = C.Muted, fontSize = 12.sp, fontFamily = Mono,
+                    PriceSource.entries.joinToString("  ") { s -> "${s.short} ${item.price(s)?.let { money(it) } ?: "—"}" },
+                    color = C.Muted, fontSize = 11.sp, fontFamily = Mono,
                 )
             }
         }
@@ -228,12 +243,17 @@ private fun ListRow(
             IconButton(onClick = onPlus) {
                 Icon(Icons.Filled.Add, contentDescription = "One more ${item.name}", tint = C.Text)
             }
-            Text(
-                item.lineTotal(source)?.let { money(it) } ?: "No price",
-                color = if (item.price(source) != null) C.Text else C.Muted,
-                fontSize = 16.sp, fontFamily = Mono, fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(end = 4.dp),
-            )
+            val eff = item.effective(source)
+            Column(Modifier.weight(1f).padding(end = 4.dp), horizontalAlignment = Alignment.End) {
+                Text(
+                    item.lineTotal(source)?.let { money(it) } ?: "No price",
+                    color = if (eff != null) C.Text else C.Muted,
+                    fontSize = 16.sp, fontFamily = Mono, fontWeight = FontWeight.Bold,
+                )
+                if (eff != null && eff.second != source) {
+                    Text("via ${eff.second.label}", color = C.Down, fontSize = 11.sp)
+                }
+            }
             IconButton(onClick = onDelete) {
                 Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete ${item.name}", tint = C.Down)
             }

@@ -31,8 +31,10 @@ object YgoApi {
         val o = root.getJSONArray("data").getJSONObject(0)
         val name = o.optString("name")
         val image = o.optJSONArray("card_images")?.optJSONObject(0)?.optString("image_url_small")
-        val cardTcg = o.optJSONArray("card_prices")?.optJSONObject(0)
-            ?.optString("tcgplayer_price")?.toDoubleOrNull()
+        val prices = o.optJSONArray("card_prices")?.optJSONObject(0)
+        val cardTcg = prices?.optString("tcgplayer_price")?.toDoubleOrNull()
+        // Cardmarket: one price per card (in EUR), not per printing.
+        val cardmarketEur = prices?.optString("cardmarket_price")?.toDoubleOrNull()?.takeIf { it > 0 }
 
         val printings = mutableListOf<Printing>()
         val sets = o.optJSONArray("card_sets")
@@ -52,7 +54,7 @@ object YgoApi {
         if (printings.isEmpty()) {
             printings += Printing("Any printing", "", "Lowest price", null, cardTcg, tcgSearchUrl(name))
         }
-        val card = CardInfo(id, name, image, printings)
+        val card = CardInfo(id, name, image, printings, cardmarketEur)
         cache[id] = card
         return card
     }

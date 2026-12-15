@@ -28,7 +28,8 @@ import androidx.compose.ui.unit.sp
 import au.cardprice.scanner.AppViewModel
 import au.cardprice.scanner.Range
 import au.cardprice.scanner.TcgState
-import au.cardprice.scanner.TtState
+import au.cardprice.scanner.StoreState
+import au.cardprice.scanner.data.PriceSource
 import au.cardprice.scanner.data.Printing
 import coil.compose.AsyncImage
 import java.time.LocalDate
@@ -105,6 +106,8 @@ fun ResultScreen(vm: AppViewModel) {
             Text("TCGplayer market price", color = C.Muted, fontSize = 13.sp)
             val tcg = vm.tcg
             val market = (tcg as? TcgState.Found)?.match?.marketPrice
+            val others = vm.currentPrices().filterKeys { it != PriceSource.TCGPLAYER }
+            val lowestOther = others.mapNotNull { (k, v) -> v?.let { k to it } }.minByOrNull { it.second }
             when {
                 tcg is TcgState.Loading -> Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -114,41 +117,49 @@ fun ResultScreen(vm: AppViewModel) {
                     CircularProgressIndicator(Modifier.size(20.dp), color = C.Accent, strokeWidth = 2.dp)
                     Text("Checking TCGplayer…", color = C.Muted, fontSize = 15.sp)
                 }
-                market != null -> Text(
-                    money(market), color = C.Text, fontSize = 38.sp,
-                    fontFamily = Mono, fontWeight = FontWeight.Bold,
-                )
-                p.tcgPrice != null -> {
+                market != null -> BigPrice(money(market))
+                lowestOther != null -> {
+                    BigPrice(money(lowestOther.second))
                     Text(
-                        money(p.tcgPrice), color = C.Text, fontSize = 38.sp,
-                        fontFamily = Mono, fontWeight = FontWeight.Bold,
+                        "Lowest other store: ${lowestOther.first.label}. TCGplayer " +
+                            (if (tcg is TcgState.Failed) "didn't answer." else "has no market price for this printing."),
+                        color = C.Down, fontSize = 12.sp,
                     )
+                }
+                p.tcgPrice != null -> {
+                    BigPrice(money(p.tcgPrice))
                     Text(
-                        "Estimate from YGOPRODeck: TCGplayer " +
-                            (if (tcg is TcgState.Failed) "didn't answer" else "has no market price for this printing yet"),
-                        color = C.Muted, fontSize = 12.sp,
+                        "Estimate from YGOPRODeck: no store has a price for this printing right now.",
+                        color = C.Down, fontSize = 12.sp,
                     )
                 }
                 else -> Text(
-                    if (tcg is TcgState.Failed) "TCGplayer didn't answer" else "No sales yet",
+                    if (tcg is TcgState.Failed) "TCGplayer didn't answer" else "No price yet",
                     color = C.Text, fontSize = 24.sp, fontFamily = Mono, fontWeight = FontWeight.Bold,
                 )
             }
             (tcg as? TcgState.Found)?.match?.lowestPrice?.let {
-                Text("Lowest listing ${money(it)}", color = C.Muted, fontSize = 13.sp, fontFamily = Mono)
+                Text("Lowest TCGplayer listing ${money(it)}", color = C.Muted, fontSize = 13.sp, fontFamily = Mono)
             }
             HorizontalDivider(color = C.Border)
+            StoreRow("Troll and Toad", vm.trollToad, null) { uri.openUri(it) }
+            StoreRow("Teroy's Cards", vm.teroy, "A$") { uri.openUri(it) }
+            // Cardmarket
+            val eur = card.cardmarketEur
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Troll and Toad", color = C.Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                when (val t = vm.trollToad) {
-                    TtState.Loading -> CircularProgressIndicator(Modifier.size(14.dp), color = C.Muted, strokeWidth = 2.dp)
-                    is TtState.Found -> Text(
-                        money(t.price.price), color = C.Text, fontSize = 14.sp, fontFamily = Mono,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable { uri.openUri(t.price.url) },
+                Column(Modifier.weight(1f)) {
+                    Text("Cardmarket", color = C.Muted, fontSize = 14.sp)
+                    if (eur != null && !vm.cardmarketIsThisPrinting) {
+                        Text("cheapest printing of this card, not used in totals", color = C.Muted, fontSize = 11.sp)
+                    }
+                }
+                when {
+                    eur == null -> Text("Not listed", color = C.Muted, fontSize = 14.sp)
+                    else -> Text(
+                        (vm.cardmarketUsd?.let { money(it) + "  " } ?: "") + "€" + String.format("%.2f", eur),
+                        color = if (vm.cardmarketIsThisPrinting) C.Text else C.Muted,
+                        fontSize = 14.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
                     )
-                    TtState.NotFound -> Text("Not listed", color = C.Muted, fontSize = 14.sp)
-                    TtState.Failed -> Text("Couldn't check", color = C.Muted, fontSize = 14.sp)
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -293,6 +304,38 @@ fun ListButton(vm: AppViewModel) {
                 tint = C.Text, modifier = Modifier.size(20.dp),
             )
             if (count > 0) Text("$count", color = C.Accent, fontSize = 14.sp, fontFamily = Mono, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun BigPrice(text: String) {
+    Text(text, color = C.Text, fontSize = 38.sp, fontFamily = Mono, fontWeight = FontWeight.Bold)
+}
+
+/** One store's price. Tap it to open the product on that store's site. */
+@Composable
+private fun StoreRow(name: String, state: StoreState, localSymbol: String?, open: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(name, color = C.Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        when (state) {
+            StoreState.Loading -> CircularProgressIndicator(Modifier.size(14.dp), color = C.Muted, strokeWidth = 2.dp)
+            is StoreState.Found -> {
+                val local = String.format("%.2f", state.store.price)
+                val text = when {
+                    localSymbol == null -> money(state.usd ?: state.store.price)
+                    state.usd != null -> money(state.usd) + "  " + localSymbol + local
+                    else -> localSymbol + local
+                }
+                Text(
+                    text + if (state.store.inStock) "" else " (sold out)",
+                    color = if (state.store.inStock) C.Text else C.Muted,
+                    fontSize = 14.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable { open(state.store.url) },
+                )
+            }
+            StoreState.NotFound -> Text("Not listed", color = C.Muted, fontSize = 14.sp)
+            StoreState.Failed -> Text("Couldn't check", color = C.Muted, fontSize = 14.sp)
         }
     }
 }

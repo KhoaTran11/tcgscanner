@@ -21,8 +21,9 @@ import au.cardprice.scanner.data.PricePoint
 import au.cardprice.scanner.data.Printing
 import au.cardprice.scanner.data.SearchHit
 import au.cardprice.scanner.data.TcgPlayer
-import au.cardprice.scanner.data.TrollToad
-import au.cardprice.scanner.data.TrollToadPrice
+import au.cardprice.scanner.data.Rates
+import au.cardprice.scanner.data.ShopifyStore
+import au.cardprice.scanner.data.StorePrice
 import au.cardprice.scanner.data.YgoApi
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -52,16 +53,18 @@ sealed interface TcgState {
     data object Failed : TcgState
 }
 
-sealed interface TtState {
-    data object Loading : TtState
-    data class Found(val price: TrollToadPrice) : TtState
-    data object NotFound : TtState
-    data object Failed : TtState
+/** A Shopify store's price for the current printing. usd = converted price (null if no rate yet). */
+sealed interface StoreState {
+    data object Loading : StoreState
+    data class Found(val store: StorePrice, val usd: Double?) : StoreState
+    data object NotFound : StoreState
+    data object Failed : StoreState
 }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val historyStore = PriceHistory(app)
     private val listStore = CardListStore(app)
+    private val rates = Rates(app)
 
     var screen by mutableStateOf(Screen.Scan)
         private set
@@ -91,7 +94,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var historyLoading by mutableStateOf(false)
         private set
-    var trollToad by mutableStateOf<TtState>(TtState.Loading)
+    var trollToad by mutableStateOf<StoreState>(StoreState.Loading)
+        private set
+    var teroy by mutableStateOf<StoreState>(StoreState.Loading)
         private set
     var tcg by mutableStateOf<TcgState>(TcgState.Loading)
         private set
@@ -268,15 +273,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         selected = index
 
         ttJob?.cancel()
-        trollToad = TtState.Loading
+        trollToad = StoreState.Loading
+        teroy = StoreState.Loading
+        cardmarketUsd = null
         ttJob = viewModelScope.launch {
-            trollToad = try {
-                val r = withContext(Dispatchers.IO) { TrollToad.find(p.setCode, p.rarity) }
-                if (r == null) TtState.NotFound else TtState.Found(r)
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                TtState.Failed
-            }
+            withContext(Dispatchers.IO) { rates.ensureFresh() }
+            cardmarketUsd = rates.toUsd(card?.cardmarketEur, "EUR")
+            launch { trollToad = storeState(ShopifyStore.TROLL_AND_TOAD, p) }
+            launch { teroy = storeState(ShopifyStore.TEROYS_CARDS, p) }
         }
 
         historyJob?.cancel()
@@ -325,6 +329,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             historyLoading = false
         }
     }
+
+    /** Cardmarket price for the whole card (cheapest printing), converted to USD. */
+    var cardmarketUsd by mutableStateOf<Double?>(null)
+        private set
+
+    /** Cardmarket's price is per card, so it only describes this printing when the card has one printing. */
+    val cardmarketIsThisPrinting: Boolean
+        get() = (card?.printings?.map { it.setCode to it.rarity }?.distinct()?.size ?: 0) == 1
+
+    private suspend fun storeState(store: ShopifyStore, p: Printing): StoreState = try {
+        val r = withContext(Dispatchers.IO) { store.find(p.setCode, p.rarity) }
+        if (r == null) StoreState.NotFound else StoreState.Found(r, rates.toUsd(r.price, r.currency))
+    } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        StoreState.Failed
+    }
+
+    /** Store prices (USD) for the printing on screen, in PriceSource order. Cardmarket only if it is this printing. */
+    fun currentPrices(): Map<PriceSource, Double?> = mapOf(
+        PriceSource.TCGPLAYER to (tcg as? TcgState.Found)?.match?.marketPrice,
+        PriceSource.TROLL_AND_TOAD to (trollToad as? StoreState.Found)?.usd,
+        PriceSource.CARDMARKET to cardmarketUsd?.takeIf { cardmarketIsThisPrinting },
+        PriceSource.TEROY to (teroy as? StoreState.Found)?.usd,
+    )
 
     fun back() {
         when (screen) {
@@ -384,8 +412,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = card ?: return
         val p = current ?: return
         val key = ListItem.keyOf(c.id, p.setCode, p.rarity)
-        val tcgPrice = (tcg as? TcgState.Found)?.match?.marketPrice ?: p.tcgPrice
-        val ttPrice = (trollToad as? TtState.Found)?.price?.price
+        val prices = currentPrices()
+        // If TCGplayer has no market price yet, keep YGOPRODeck's estimate in the TCGplayer slot.
+        val tcgPrice = prices[PriceSource.TCGPLAYER] ?: p.tcgPrice
+        val ttPrice = prices[PriceSource.TROLL_AND_TOAD]
+        val cmPrice = prices[PriceSource.CARDMARKET]
+        val teroyPrice = prices[PriceSource.TEROY]
         val existing = listItems.firstOrNull { it.key == key }
         val today = LocalDate.now().toEpochDay()
         val items = if (existing != null) {
@@ -394,6 +426,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     qty = it.qty + 1,
                     tcgPrice = tcgPrice ?: it.tcgPrice,
                     ttPrice = ttPrice ?: it.ttPrice,
+                    cmPrice = cmPrice ?: it.cmPrice,
+                    teroyPrice = teroyPrice ?: it.teroyPrice,
                     updatedDay = today,
                 ) else it
             }
@@ -401,6 +435,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             listItems + ListItem(
                 key = key, cardId = c.id, name = c.name, setCode = p.setCode, setName = p.setName,
                 rarity = p.rarity, qty = 1, tcgPrice = tcgPrice, ttPrice = ttPrice,
+                cmPrice = cmPrice, teroyPrice = teroyPrice,
                 imageUrl = c.imageUrl, updatedDay = today,
             )
         }
@@ -452,12 +487,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Gets fresh TCGplayer and Troll and Toad prices for every card in the list. */
+    /** Gets fresh prices from all four stores for every card in the list. */
     fun refreshPrices() {
         if (refreshProgress != null || listItems.isEmpty()) return
         viewModelScope.launch {
             listMessage = null
             var failed = 0
+            withContext(Dispatchers.IO) { rates.ensureFresh() }
             val keys = listItems.map { it.key }
             keys.forEachIndexed { i, key ->
                 refreshProgress = "Updating ${i + 1} of ${keys.size}…"
@@ -470,7 +506,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     null
                 }
                 val ttNew = try {
-                    withContext(Dispatchers.IO) { TrollToad.find(item.setCode, item.rarity)?.price }
+                    withContext(Dispatchers.IO) { ShopifyStore.TROLL_AND_TOAD.find(item.setCode, item.rarity) }
+                        ?.let { rates.toUsd(it.price, it.currency) }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    null
+                }
+                val teroyNew = try {
+                    withContext(Dispatchers.IO) { ShopifyStore.TEROYS_CARDS.find(item.setCode, item.rarity) }
+                        ?.let { rates.toUsd(it.price, it.currency) }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    null
+                }
+                val cmNew = try {
+                    val c = withContext(Dispatchers.IO) { YgoApi.cardById(item.cardId) }
+                    val onePrinting = c.printings.map { it.setCode to it.rarity }.distinct().size == 1
+                    if (onePrinting) rates.toUsd(c.cardmarketEur, "EUR") else null
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     null
@@ -479,6 +531,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (it.key == key) it.copy(
                         tcgPrice = tcgNew ?: it.tcgPrice,
                         ttPrice = ttNew ?: it.ttPrice,
+                        teroyPrice = teroyNew ?: it.teroyPrice,
+                        cmPrice = cmNew ?: it.cmPrice,
                         updatedDay = LocalDate.now().toEpochDay(),
                     ) else it
                 })
@@ -495,14 +549,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         listMessage = null
         try {
             val rows = listItems.map {
-                XlsxWriter.Row(it.name, it.setCode, it.setName, it.rarity, it.qty, it.tcgPrice, it.ttPrice)
+                XlsxWriter.Row(
+                    it.name, it.setCode, it.setName, it.rarity, it.qty,
+                    PriceSource.entries.map { s -> it.price(s) }.toTypedArray(),
+                )
             }
             val date = LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))
-            val useTt = listSource == PriceSource.TROLL_AND_TOAD
+            val main = listSource.ordinal
             withContext(Dispatchers.IO) {
                 val out = getApplication<Application>().contentResolver.openOutputStream(uri)
                     ?: throw IOException("Couldn't open the file")
-                out.use { XlsxWriter.write(it, rows, useTt, date) }
+                out.use { XlsxWriter.write(it, rows, main, date) }
             }
             listMessage = "Excel file saved."
         } catch (e: Exception) {

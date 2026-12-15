@@ -15,6 +15,8 @@ data class CardInfo(
     val name: String,
     val imageUrl: String?,
     val printings: List<Printing>,
+    /** Cardmarket price in EUR for the card overall (not per printing). */
+    val cardmarketEur: Double? = null,
 )
 
 data class SearchHit(val id: Long, val name: String)
@@ -22,4 +24,3 @@ data class SearchHit(val id: Long, val name: String)
 /** A price on one day. epochDay = days since 1970-01-01. */
 data class PricePoint(val epochDay: Long, val price: Double)
 
-data class TrollToadPrice(val price: Double, val title: String, val url: String)
