@@ -25,6 +25,7 @@ object C {
 val Mono = FontFamily.Monospace
 val Sq = RoundedCornerShape(4.dp)
 val Sq6 = RoundedCornerShape(6.dp)
+val RoundedSmall = RoundedCornerShape(3.dp)
 
 fun money(v: Double): String = String.format(Locale.US, "$%,.2f", v)
 

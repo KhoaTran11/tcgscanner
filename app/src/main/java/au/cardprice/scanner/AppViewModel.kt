@@ -12,6 +12,10 @@ import au.cardprice.scanner.camera.SetCode
 import au.cardprice.scanner.camera.toScanRead
 import au.cardprice.scanner.data.HttpException
 import au.cardprice.scanner.data.CardInfo
+import au.cardprice.scanner.data.CardListStore
+import au.cardprice.scanner.data.ListItem
+import au.cardprice.scanner.data.PriceSource
+import au.cardprice.scanner.export.XlsxWriter
 import au.cardprice.scanner.data.PriceHistory
 import au.cardprice.scanner.data.PricePoint
 import au.cardprice.scanner.data.Printing
@@ -31,8 +35,11 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.delay
 
-enum class Screen { Scan, Result, SearchResults }
+enum class Screen { Scan, Result, SearchResults, CardList }
 
 enum class Range(val label: String, val days: Long) {
     M1("1M", 30), M3("3M", 90), M6("6M", 180), Y1("1Y", 365)
@@ -54,10 +61,12 @@ sealed interface TtState {
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val historyStore = PriceHistory(app)
+    private val listStore = CardListStore(app)
 
     var screen by mutableStateOf(Screen.Scan)
         private set
-    private var cameFromSearch = false
+    private var resultBack = Screen.Scan
+    private var listBack = Screen.Scan
 
     var detectedCode by mutableStateOf<String?>(null)
         private set
@@ -248,7 +257,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .coerceAtLeast(0)
         card = c
         printings = list
-        cameFromSearch = fromSearch
+        resultBack = if (fromSearch) Screen.SearchResults else Screen.Scan
         screen = Screen.Result
         selectPrinting(start)
     }
@@ -319,8 +328,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun back() {
         when (screen) {
-            Screen.Result -> screen = if (cameFromSearch) Screen.SearchResults else Screen.Scan
+            Screen.Result -> screen = resultBack
             Screen.SearchResults -> screen = Screen.Scan
+            Screen.CardList -> screen = listBack
             Screen.Scan -> Unit
         }
         if (screen == Screen.Scan) { detectedCode = null; detectedName = null }
@@ -333,6 +343,175 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         detectedName = null
         error = null
     }
+
+    // ---- Card list ----
+
+    var listItems by mutableStateOf(listStore.load())
+        private set
+    var listSource by mutableStateOf(listStore.source)
+        private set
+    var listMessage by mutableStateOf<String?>(null)
+        private set
+    var refreshProgress by mutableStateOf<String?>(null)
+        private set
+    var lastRemoved by mutableStateOf<Pair<Int, ListItem>?>(null)
+        private set
+
+    val listCount: Int get() = listItems.sumOf { it.qty }
+
+    private fun saveList(items: List<ListItem>) {
+        listItems = items
+        listStore.save(items)
+    }
+
+    fun openList() {
+        if (screen != Screen.CardList) listBack = screen
+        listMessage = null
+        lastRemoved = null
+        screen = Screen.CardList
+    }
+
+    fun currentKey(): String? {
+        val c = card ?: return null
+        val p = current ?: return null
+        return ListItem.keyOf(c.id, p.setCode, p.rarity)
+    }
+
+    fun qtyInList(): Int = currentKey()?.let { k -> listItems.firstOrNull { it.key == k }?.qty } ?: 0
+
+    /** Adds the printing on the price screen to the list (or adds 1 more if it's already there). */
+    fun addCurrentToList() {
+        val c = card ?: return
+        val p = current ?: return
+        val key = ListItem.keyOf(c.id, p.setCode, p.rarity)
+        val tcgPrice = (tcg as? TcgState.Found)?.match?.marketPrice ?: p.tcgPrice
+        val ttPrice = (trollToad as? TtState.Found)?.price?.price
+        val existing = listItems.firstOrNull { it.key == key }
+        val today = LocalDate.now().toEpochDay()
+        val items = if (existing != null) {
+            listItems.map {
+                if (it.key == key) it.copy(
+                    qty = it.qty + 1,
+                    tcgPrice = tcgPrice ?: it.tcgPrice,
+                    ttPrice = ttPrice ?: it.ttPrice,
+                    updatedDay = today,
+                ) else it
+            }
+        } else {
+            listItems + ListItem(
+                key = key, cardId = c.id, name = c.name, setCode = p.setCode, setName = p.setName,
+                rarity = p.rarity, qty = 1, tcgPrice = tcgPrice, ttPrice = ttPrice,
+                imageUrl = c.imageUrl, updatedDay = today,
+            )
+        }
+        saveList(items)
+    }
+
+    fun changeQty(key: String, delta: Int) {
+        val item = listItems.firstOrNull { it.key == key } ?: return
+        val q = item.qty + delta
+        if (q <= 0) {
+            remove(key)
+        } else {
+            saveList(listItems.map { if (it.key == key) it.copy(qty = q) else it })
+        }
+    }
+
+    fun remove(key: String) {
+        val index = listItems.indexOfFirst { it.key == key }
+        if (index < 0) return
+        lastRemoved = index to listItems[index]
+        saveList(listItems.filterNot { it.key == key })
+    }
+
+    fun undoRemove() {
+        val (index, item) = lastRemoved ?: return
+        val items = listItems.toMutableList()
+        items.add(index.coerceAtMost(items.size), item)
+        saveList(items)
+        lastRemoved = null
+    }
+
+    fun setSource(source: PriceSource) {
+        listSource = source
+        listStore.source = source
+    }
+
+    fun openFromList(item: ListItem) = viewModelScope.launch {
+        loading = true
+        listMessage = null
+        try {
+            val c = withContext(Dispatchers.IO) { YgoApi.cardById(item.cardId) }
+            showCard(c, item.setCode.ifBlank { null }, item.rarity, fromSearch = false)
+            resultBack = Screen.CardList
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            listMessage = friendly(e)
+        } finally {
+            loading = false
+        }
+    }
+
+    /** Gets fresh TCGplayer and Troll and Toad prices for every card in the list. */
+    fun refreshPrices() {
+        if (refreshProgress != null || listItems.isEmpty()) return
+        viewModelScope.launch {
+            listMessage = null
+            var failed = 0
+            val keys = listItems.map { it.key }
+            keys.forEachIndexed { i, key ->
+                refreshProgress = "Updating ${i + 1} of ${keys.size}…"
+                val item = listItems.firstOrNull { it.key == key } ?: return@forEachIndexed
+                val tcgNew = try {
+                    withContext(Dispatchers.IO) { TcgPlayer.find(item.setCode, item.rarity, item.name)?.marketPrice }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    failed++
+                    null
+                }
+                val ttNew = try {
+                    withContext(Dispatchers.IO) { TrollToad.find(item.setCode, item.rarity)?.price }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    null
+                }
+                saveList(listItems.map {
+                    if (it.key == key) it.copy(
+                        tcgPrice = tcgNew ?: it.tcgPrice,
+                        ttPrice = ttNew ?: it.ttPrice,
+                        updatedDay = LocalDate.now().toEpochDay(),
+                    ) else it
+                })
+                delay(150) // be gentle with the price sites
+            }
+            refreshProgress = null
+            listMessage = if (failed == 0) "Prices updated." else "Prices updated. TCGplayer didn't answer for $failed card(s), so their old price was kept."
+        }
+    }
+
+    fun exportFileName(): String = "Yugioh card list " + LocalDate.now().toString() + ".xlsx"
+
+    fun exportTo(uri: Uri) = viewModelScope.launch {
+        listMessage = null
+        try {
+            val rows = listItems.map {
+                XlsxWriter.Row(it.name, it.setCode, it.setName, it.rarity, it.qty, it.tcgPrice, it.ttPrice)
+            }
+            val date = LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH))
+            val useTt = listSource == PriceSource.TROLL_AND_TOAD
+            withContext(Dispatchers.IO) {
+                val out = getApplication<Application>().contentResolver.openOutputStream(uri)
+                    ?: throw IOException("Couldn't open the file")
+                out.use { XlsxWriter.write(it, rows, useTt, date) }
+            }
+            listMessage = "Excel file saved."
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            listMessage = "Couldn't save the Excel file: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    fun clearListMessage() { listMessage = null }
 
     private fun friendly(e: Exception): String = when (e) {
         is IOException -> "No internet connection, or the price site didn't answer. Try again."

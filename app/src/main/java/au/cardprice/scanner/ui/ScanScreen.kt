@@ -94,10 +94,7 @@ fun ScanScreen(vm: AppViewModel) {
                 "CARD PRICE", color = C.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                 letterSpacing = 1.8.sp, modifier = Modifier.weight(1f),
             )
-            Text(
-                "USD · TCGplayer", color = C.Muted, fontSize = 12.sp, fontFamily = Mono,
-                modifier = Modifier.border(1.dp, C.Border, Sq).padding(horizontal = 10.dp, vertical = 6.dp),
-            )
+            ListButton(vm)
         }
 
         // Manual search

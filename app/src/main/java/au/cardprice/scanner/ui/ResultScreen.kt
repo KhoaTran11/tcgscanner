@@ -12,6 +12,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CenterFocusWeak
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -49,6 +51,7 @@ fun ResultScreen(vm: AppViewModel) {
                 "CARD PRICE", color = C.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                 letterSpacing = 1.6.sp, modifier = Modifier.weight(1f),
             )
+            ListButton(vm)
             IconButton(
                 onClick = { vm.scanAnother() },
                 modifier = Modifier.size(44.dp).background(C.Accent, Sq),
@@ -159,6 +162,25 @@ fun ResultScreen(vm: AppViewModel) {
             }
         }
 
+        // Add to list
+        val inList = vm.qtyInList()
+        Button(
+            onClick = { vm.addCurrentToList() },
+            shape = Sq,
+            colors = ButtonDefaults.buttonColors(containerColor = C.Accent, contentColor = C.OnAccent),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(if (inList == 0) "Add to list" else "Add another ($inList in list)", fontWeight = FontWeight.Bold)
+        }
+        if (inList > 0) {
+            Text(
+                "View card list →", color = C.Accent, fontSize = 13.sp,
+                modifier = Modifier.clickable { vm.openList() }.padding(vertical = 4.dp),
+            )
+        }
+
         // History chart
         val today = LocalDate.now().toEpochDay()
         val points = vm.history.filter { it.epochDay >= today - vm.range.days }
@@ -253,5 +275,24 @@ private fun Panel(content: @Composable ColumnScope.() -> Unit) {
 fun BorderIconButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.size(44.dp).border(1.dp, C.Border, Sq)) {
         Icon(icon, contentDescription = label, tint = C.Text)
+    }
+}
+
+/** Header button that opens the card list, with a count of cards in it. */
+@Composable
+fun ListButton(vm: AppViewModel) {
+    val count = vm.listCount
+    Box(
+        Modifier.height(44.dp).widthIn(min = 44.dp).clip(Sq).border(1.dp, C.Border, Sq)
+            .clickable { vm.openList() }.padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(
+                Icons.AutoMirrored.Filled.ListAlt, contentDescription = "Card list, $count cards",
+                tint = C.Text, modifier = Modifier.size(20.dp),
+            )
+            if (count > 0) Text("$count", color = C.Accent, fontSize = 14.sp, fontFamily = Mono, fontWeight = FontWeight.Bold)
+        }
     }
 }

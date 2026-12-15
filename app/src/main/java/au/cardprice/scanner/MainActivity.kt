@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import au.cardprice.scanner.ui.AppTheme
 import au.cardprice.scanner.ui.C
+import au.cardprice.scanner.ui.ListScreen
 import au.cardprice.scanner.ui.ResultScreen
 import au.cardprice.scanner.ui.ScanScreen
 import au.cardprice.scanner.ui.SearchResultsScreen
@@ -34,6 +35,7 @@ fun App(vm: AppViewModel = viewModel()) {
                 Screen.Scan -> ScanScreen(vm)
                 Screen.Result -> ResultScreen(vm)
                 Screen.SearchResults -> SearchResultsScreen(vm)
+                Screen.CardList -> ListScreen(vm)
             }
         }
     }
