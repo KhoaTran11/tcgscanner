@@ -19,6 +19,12 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - name: Build debug APK
+        env:
+          # Private repository secrets (Settings > Secrets and variables > Actions)
+          SUPPORT_PAYPAL: ${{ secrets.SUPPORT_PAYPAL }}
+          SUPPORT_BANK_NAME: ${{ secrets.SUPPORT_BANK_NAME }}
+          SUPPORT_BSB: ${{ secrets.SUPPORT_BSB }}
+          SUPPORT_ACCOUNT: ${{ secrets.SUPPORT_ACCOUNT }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace

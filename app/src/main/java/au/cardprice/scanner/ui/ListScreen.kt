@@ -155,6 +155,9 @@ fun ListScreen(vm: AppViewModel) {
                 onDelete = { vm.remove(item.key) },
             )
         }
+
+        // Support box, always last
+        item(key = "support") { SupportBox() }
     }
 }
 

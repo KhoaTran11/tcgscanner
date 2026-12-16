@@ -4,6 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Support details come from private GitHub secrets at build time, so they are
+// never written in this public code. Blank when building on your own PC.
+fun secret(name: String): String =
+    (System.getenv(name) ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
+
 android {
     namespace = "au.cardprice.scanner"
     compileSdk = 35
@@ -12,8 +17,13 @@ android {
         applicationId = "au.cardprice.scanner"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
+
+        buildConfigField("String", "SUPPORT_PAYPAL", "\"${secret("SUPPORT_PAYPAL")}\"")
+        buildConfigField("String", "SUPPORT_BANK_NAME", "\"${secret("SUPPORT_BANK_NAME")}\"")
+        buildConfigField("String", "SUPPORT_BSB", "\"${secret("SUPPORT_BSB")}\"")
+        buildConfigField("String", "SUPPORT_ACCOUNT", "\"${secret("SUPPORT_ACCOUNT")}\"")
     }
 
     buildTypes {
@@ -31,6 +41,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
