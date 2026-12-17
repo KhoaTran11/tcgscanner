@@ -227,7 +227,10 @@ fun SquareIconButton(icon: androidx.compose.ui.graphics.vector.ImageVector, labe
     ) { Icon(icon, contentDescription = label, tint = C.Text) }
 }
 
-/** Card-shaped frame with green corners and a box where the set code sits. */
+/**
+ * Thin card-shaped guide: just four corner marks. The camera reads text from the whole
+ * picture, so the set code and name are found anywhere in view; this only helps framing.
+ */
 @Composable
 private fun ScanGuide(modifier: Modifier) {
     Canvas(modifier) {
@@ -235,14 +238,9 @@ private fun ScanGuide(modifier: Modifier) {
         val w = h * 0.686f
         val left = (size.width - w) / 2
         val top = (size.height - h) / 2
-        drawRoundRect(
-            Color.White.copy(alpha = 0.18f), Offset(left, top), Size(w, h),
-            CornerRadius(10.dp.toPx()), style = Stroke(1.dp.toPx()),
-        )
-        val c = 28.dp.toPx()
-        val sw = 3.dp.toPx()
+        val c = 22.dp.toPx()
+        val sw = 2.dp.toPx()
         val col = C.Accent
-        // corners
         drawLine(col, Offset(left, top), Offset(left + c, top), sw)
         drawLine(col, Offset(left, top), Offset(left, top + c), sw)
         drawLine(col, Offset(left + w, top), Offset(left + w - c, top), sw)
@@ -251,13 +249,6 @@ private fun ScanGuide(modifier: Modifier) {
         drawLine(col, Offset(left, top + h), Offset(left, top + h - c), sw)
         drawLine(col, Offset(left + w, top + h), Offset(left + w - c, top + h), sw)
         drawLine(col, Offset(left + w, top + h), Offset(left + w, top + h - c), sw)
-        // set code box (right side, just under the artwork)
-        val bw = w * 0.47f
-        val bh = h * 0.07f
-        drawRoundRect(
-            col, Offset(left + w * 0.94f - bw, top + h * 0.705f), Size(bw, bh),
-            CornerRadius(4.dp.toPx()), style = Stroke(2.dp.toPx()),
-        )
     }
 }
 

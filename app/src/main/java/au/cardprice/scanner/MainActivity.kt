@@ -18,6 +18,7 @@ import au.cardprice.scanner.ui.ListScreen
 import au.cardprice.scanner.ui.ResultScreen
 import au.cardprice.scanner.ui.ScanScreen
 import au.cardprice.scanner.ui.SearchResultsScreen
+import au.cardprice.scanner.update.UpdatePrompt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,6 +38,7 @@ fun App(vm: AppViewModel = viewModel()) {
                 Screen.SearchResults -> SearchResultsScreen(vm)
                 Screen.CardList -> ListScreen(vm)
             }
+            UpdatePrompt()
         }
     }
 }

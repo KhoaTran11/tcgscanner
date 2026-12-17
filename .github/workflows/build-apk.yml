@@ -18,8 +18,22 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Write signing key from secret
+        env:
+          SIGNING_KEY_B64: ${{ secrets.SIGNING_KEY_B64 }}
+        run: |
+          if [ -n "$SIGNING_KEY_B64" ]; then
+            echo "$SIGNING_KEY_B64" | tr -d ' \r\n' | base64 -d > app/cardprice-signing.keystore
+            echo "Using the permanent signing key"
+            echo "HAS_KEY=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::SIGNING_KEY_B64 secret is not set: checking the build only, nothing will be published."
+            echo "HAS_KEY=false" >> "$GITHUB_ENV"
+          fi
       - name: Build debug APK
         env:
+          SIGNING_PASSWORD: cardprice-signing
+          SUPPORT_PAYID: ${{ secrets.SUPPORT_PAYID }}
           # Private repository secrets (Settings > Secrets and variables > Actions)
           SUPPORT_PAYPAL: ${{ secrets.SUPPORT_PAYPAL }}
           SUPPORT_BANK_NAME: ${{ secrets.SUPPORT_BANK_NAME }}
@@ -31,18 +45,30 @@ jobs:
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk CardPriceScanner.apk
       - uses: actions/upload-artifact@v4
+        if: env.HAS_KEY == 'true'
         with:
           name: CardPriceScanner-apk
           path: CardPriceScanner.apk
       - name: Publish to the "latest" release (download this on your phone)
+        if: env.HAS_KEY == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          VN=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          VC=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts)
+          # The app reads "versionCode:" and the "What's new" lines to show its update notice.
+          {
+            echo "versionCode: $VC"
+            echo ""
+            echo "What's new:"
+            git log -1 --format=%B | grep -v -i '^co-authored-by' | sed '/^$/d'
+            echo ""
+            echo "On your phone: tap CardPriceScanner.apk below to download, then open it to install."
+          } > notes.md
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest CardPriceScanner.apk \
-            --title "Card Price Scanner (latest build)" \
-            --notes "Built from ${GITHUB_SHA::7}. On your phone: tap CardPriceScanner.apk below to download, then open it to install."
+          gh release create latest CardPriceScanner.apk --title "Card Price Scanner v$VN" --notes-file notes.md
       - name: Save APK on the apk-build branch
+        if: env.HAS_KEY == 'true'
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
@@ -53,3 +79,8 @@ jobs:
           git add CardPriceScanner.apk
           git commit -m "APK from ${GITHUB_SHA::7}"
           git push -f origin apk-build
+      - name: Stop if the signing key is missing
+        if: env.HAS_KEY != 'true'
+        run: |
+          echo "::error::Built OK, but not published: add the SIGNING_KEY_B64 secret, then rebuild."
+          exit 1

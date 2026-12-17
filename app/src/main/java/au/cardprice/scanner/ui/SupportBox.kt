@@ -1,10 +1,14 @@
 package au.cardprice.scanner.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,26 +34,44 @@ fun SupportBox() {
     val name = BuildConfig.SUPPORT_BANK_NAME
     val bsb = BuildConfig.SUPPORT_BSB
     val account = BuildConfig.SUPPORT_ACCOUNT
+    val payId = BuildConfig.SUPPORT_PAYID
     val hasBank = bsb.isNotBlank() && account.isNotBlank()
-    if (paypal.isBlank() && !hasBank) return
+    if (paypal.isBlank() && !hasBank && payId.isBlank()) return
 
     val clipboard = LocalClipboardManager.current
     val uri = LocalUriHandler.current
     var copied by remember { mutableStateOf<String?>(null) }
+    var open by remember { mutableStateOf(false) }
     fun copy(label: String, value: String) {
         clipboard.setText(AnnotatedString(value))
         copied = label
     }
 
     Column(
-        Modifier.fillMaxWidth().padding(top = 12.dp).clip(Sq).background(C.Surface)
-            .border(1.dp, C.Border, Sq).padding(16.dp),
+        Modifier.fillMaxWidth().padding(top = 12.dp).clip(Sq).background(C.Surface).border(1.dp, C.Border, Sq),
+    ) {
+        // Small one-line box; tap to show the details.
+        Row(
+            Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(Icons.Filled.Favorite, contentDescription = null, tint = C.Accent, modifier = Modifier.size(16.dp))
+            Text(
+                "Support the app", color = C.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                contentDescription = if (open) "Hide support details" else "Show support details",
+                tint = C.Muted, modifier = Modifier.size(20.dp),
+            )
+        }
+        AnimatedVisibility(open) {
+    Column(
+        Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Filled.Favorite, contentDescription = null, tint = C.Accent, modifier = Modifier.size(18.dp))
-            Text("SUPPORT THE APP", color = C.Text, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-        }
         Text("Feel free to support if this helps.", color = C.Muted, fontSize = 14.sp)
 
         if (paypal.isNotBlank()) {
@@ -68,6 +90,12 @@ fun SupportBox() {
             ) { Text("Open PayPal", color = C.Accent, fontWeight = FontWeight.Bold) }
         }
 
+        if (payId.isNotBlank()) {
+            HorizontalDivider(color = C.Border)
+            Text("PayID (Australian banks)", color = C.Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            DetailRow("PayID", payId) { copy("PayID", payId) }
+        }
+
         if (hasBank) {
             HorizontalDivider(color = C.Border)
             Text("Bank transfer (Australia)", color = C.Muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -77,6 +105,8 @@ fun SupportBox() {
         }
 
         copied?.let { Text("$it copied", color = C.Accent, fontSize = 12.sp) }
+    }
+        }
     }
 }
 

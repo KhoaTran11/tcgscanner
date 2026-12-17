@@ -17,16 +17,32 @@ android {
         applicationId = "au.cardprice.scanner"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6"
+        versionCode = 7
+        versionName = "0.7"
 
         buildConfigField("String", "SUPPORT_PAYPAL", "\"${secret("SUPPORT_PAYPAL")}\"")
         buildConfigField("String", "SUPPORT_BANK_NAME", "\"${secret("SUPPORT_BANK_NAME")}\"")
         buildConfigField("String", "SUPPORT_BSB", "\"${secret("SUPPORT_BSB")}\"")
         buildConfigField("String", "SUPPORT_ACCOUNT", "\"${secret("SUPPORT_ACCOUNT")}\"")
+        buildConfigField("String", "SUPPORT_PAYID", "\"${secret("SUPPORT_PAYID")}\"")
+    }
+
+    // One permanent signing key, so each new APK installs over the old one (keeps your card list).
+    // GitHub writes it from the private SIGNING_KEY_B64 secret before building.
+    val sharedKey = file("cardprice-signing.keystore")
+    signingConfigs {
+        create("shared") {
+            storeFile = sharedKey
+            storePassword = System.getenv("SIGNING_PASSWORD") ?: ""
+            keyAlias = "cardprice"
+            keyPassword = System.getenv("SIGNING_PASSWORD") ?: ""
+        }
     }
 
     buildTypes {
+        debug {
+            if (sharedKey.exists()) signingConfig = signingConfigs.getByName("shared")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
