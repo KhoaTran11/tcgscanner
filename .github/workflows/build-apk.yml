@@ -61,7 +61,7 @@ jobs:
             echo "versionCode: $VC"
             echo ""
             echo "What's new:"
-            git log -1 --format=%B | grep -v -i '^co-authored-by' | sed '/^$/d'
+            git log -1 --format=%b | grep -v -i '^co-authored-by' | sed '/^$/d'
             echo ""
             echo "On your phone: tap CardPriceScanner.apk below to download, then open it to install."
           } > notes.md
